@@ -7,6 +7,8 @@
 - ``gmail_pacing``: spaces out Gmail message reads so a restart doesn't hit the quota.
 - ``enrich``: tags a service, fills locations and fixes El Paso time zones.
 - ``quiet_logs``: drops the writer's harmless merge-field warning.
+- ``calls``: emails a weekly call list of businesses with a phone but no email.
+- ``draft_sendable``: drafts only for addresses the send gate allows.
 - ``tidy``: merges farm duplicates, links people to companies, tidies locations.
 - ``farm``: farms local-business leads from Google Maps through treg.to.
 - ``treg``: verifies guessed emails and finds contacts through treg.to, capped monthly.
@@ -283,7 +285,7 @@ def _configure_cli(parser):
 
 
 def install(registry):
-    from sellbird_rig5ive import enrich, farm, feed, gmail_pacing, lead_offer, quiet_logs, tidy, treg
+    from sellbird_rig5ive import calls, draft_sendable, enrich, farm, feed, gmail_pacing, lead_offer, quiet_logs, tidy, treg
     lead_offer.install(registry)
     gmail_pacing.install(registry)
     feed.install(registry)
@@ -291,6 +293,8 @@ def install(registry):
     farm.install(registry)
     enrich.install(registry)
     tidy.install(registry)
+    calls.install(registry)
+    draft_sendable.install(registry)
     quiet_logs.install(registry)
     registry.add_send_rule("rig5ive.known_lead", known_lead)
     registry.add_tick_step("rig5ive.boardy", boardy_tick)
