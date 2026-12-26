@@ -245,11 +245,13 @@ async def find_contacts(state, client: Treg | None, limit: int) -> list[str]:
             "COALESCE(c.company_size, '') FROM companies c "
             "WHERE COALESCE(c.domain, '') <> '' "
             "AND NOT EXISTS (SELECT 1 FROM prospects p WHERE p.company_id = c.id) "
-            "ORDER BY (COALESCE(c.notes, '') LIKE 'GetLeads (%') DESC, c.created_at DESC") as cur:
+            "ORDER BY (COALESCE(c.notes, '') LIKE 'GetLeads (%' OR c.notes LIKE 'treg farm (%') DESC, "
+            "(c.notes LIKE '%priority A%') DESC, c.created_at DESC") as cur:
             rows = [r for r in await cur.fetchall() if tried.get(r[0], 0) < cutoff]
     if client is None:
-        first = sum(1 for r in rows if r[3].startswith("GetLeads ("))
-        return [f" contacts: {len(rows)} companies without a person ({first} from GetLeads first)"]
+        first = sum(1 for r in rows if r[3].startswith(("GetLeads (", "treg farm (")))
+        return [f" contacts: {len(rows)} companies without a person "
+                f"({first} from GetLeads or the farm first)"]
     lines, added = [], 0
     for company_id, name, domain, notes, industry, size in rows[:limit]:
         domain = domain.lower().removeprefix("www.")
@@ -273,7 +275,7 @@ async def find_contacts(state, client: Treg | None, limit: int) -> list[str]:
             last_name=person["last_name"], email=email, email_status="verified",
             email_verified=True, linkedin_url=person["linkedin_url"],
             title=person["title"] or "Owner", source=SOURCE, source_url=f"https://{domain}",
-            score=70 if notes.startswith("GetLeads (") else 50, personalization_notes=pnotes,
+            score=70 if notes.startswith(("GetLeads (", "treg farm (")) else 50, personalization_notes=pnotes,
             company=name, industry=industry, company_size=size), lead_source="import")
         if notes:
             async with state._connect() as db:  # noqa: SLF001
