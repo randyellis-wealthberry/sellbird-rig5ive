@@ -1,0 +1,16 @@
+[project]
+name = "sellbird-rig5ive"
+version = "0.1.0"
+description = "Connects Sellbird to the rig5ive.com admin: skip people already being worked, import Boardy intros."
+requires-python = ">=3.11"
+dependencies = ["httpx"]
+
+[project.entry-points."sellbird.extensions"]
+rig5ive = "sellbird_rig5ive.plugin:install"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["sellbird_rig5ive"]
