@@ -5,6 +5,7 @@
 - ``sellbird rig5ive-boardy``: imports Boardy's intro emails into the admin.
 - An optional tick step runs that import every 6 hours (RIG5IVE_BOARDY_IMPORT).
 - ``gmail_pacing``: spaces out Gmail message reads so a restart doesn't hit the quota.
+- ``enrich``: tags a service, fills locations and fixes El Paso time zones.
 - ``farm``: farms local-business leads from Google Maps through treg.to.
 - ``treg``: verifies guessed emails and finds contacts through treg.to, capped monthly.
 - ``feed``: imports the weekly GetLeads job leads Zapier emails over.
@@ -280,12 +281,13 @@ def _configure_cli(parser):
 
 
 def install(registry):
-    from sellbird_rig5ive import farm, feed, gmail_pacing, lead_offer, treg
+    from sellbird_rig5ive import enrich, farm, feed, gmail_pacing, lead_offer, treg
     lead_offer.install(registry)
     gmail_pacing.install(registry)
     feed.install(registry)
     treg.install(registry)
     farm.install(registry)
+    enrich.install(registry)
     registry.add_send_rule("rig5ive.known_lead", known_lead)
     registry.add_tick_step("rig5ive.boardy", boardy_tick)
     registry.add_cli_command("rig5ive-boardy", _configure_cli, help="Import Boardy intros into the rig5ive admin")

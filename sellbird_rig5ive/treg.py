@@ -145,8 +145,11 @@ async def verify_guesses(state, client: Treg | None, limit: int) -> list[str]:
     cutoff = time.time() - 7 * 86400  # an inconclusive check is retried after a week
     async with state._connect() as db:  # noqa: SLF001
         async with db.execute(
-            "SELECT id, email FROM prospects WHERE email_status = 'guess' AND email <> '' "
-            "ORDER BY created_at DESC") as cur:
+            "SELECT p.id, p.email FROM prospects p WHERE p.email_status = 'guess' "
+            "AND p.email <> '' AND NOT (p.source = 'company_inbox' AND p.company_id <> '' "
+            "AND EXISTS (SELECT 1 FROM prospects n WHERE n.company_id = p.company_id "
+            "AND n.source <> 'company_inbox')) "
+            "ORDER BY p.created_at DESC") as cur:
             rows = [r for r in await cur.fetchall() if tried.get(r[0], 0) < cutoff]
     if client is None:
         return [f" verify: {len(rows)} guessed addresses waiting (first 30 a day free)"]
@@ -233,6 +236,57 @@ async def find_person(client: Treg, domain: str) -> dict | None:
     return None
 
 
+ROLE_ADDRESSES = {"info", "office", "contact", "admin", "sales", "hello", "support",
+                  "service", "team", "mail", "inquiries", "enquiries", "frontdesk", "help"}
+
+
+async def _inbox_companies(state, company_ids: list[str]) -> set[str]:
+    """Which of these companies already have a (general inbox) prospect."""
+    if not company_ids:
+        return set()
+    async with state._connect() as db:  # noqa: SLF001
+        async with db.execute(
+            f"SELECT DISTINCT company_id FROM prospects WHERE company_id IN "
+            f"({','.join('?' for _ in company_ids)})", company_ids) as cur:
+            return {r[0] for r in await cur.fetchall()}
+
+
+async def retire_inboxes(state, company_id: str, person: str) -> int:
+    """Once a named person is found, stop the company's general inbox from
+    being emailed too: reject its drafts that are still waiting for review
+    (nothing sent or approved is touched, and its status stays as it is, so
+    the writer doesn't draft it again), and note why. Returns drafts rejected.
+
+    An inbox still 'new' has no draft to reject. Today every such inbox is a
+    guess or invalid, which the writer skips, and verify_guesses no longer
+    checks inbox guesses at a company with a named person, so none becomes
+    writable here."""
+    rejected = 0
+    async with state._connect() as db:  # noqa: SLF001
+        async with db.execute(
+            "SELECT id FROM prospects WHERE company_id = ? AND source = 'company_inbox' "
+            "AND status IN ('new', 'queued')", (company_id,)) as cur:
+            inboxes = [r[0] for r in await cur.fetchall()]
+        items = []
+        for pid in inboxes:
+            async with db.execute(
+                "SELECT id FROM outbox WHERE prospect_id = ? AND status = 'pending_review'",
+                (pid,)) as cur:
+                items += [r[0] for r in await cur.fetchall()]
+    for item in items:
+        rejected += await state.reject_outbox_item(item)
+    if inboxes:
+        note = (f"Named contact found ({datetime.now(timezone.utc):%Y-%m-%d}, treg): {person}. "
+                f"This inbox's waiting drafts were rejected so the company gets one email.")
+        async with state._connect() as db:  # noqa: SLF001
+            for pid in inboxes:
+                await db.execute(
+                    "UPDATE prospects SET deal_notes = TRIM(COALESCE(deal_notes, '') || "
+                    "char(10) || ?) WHERE id = ?", (note, pid))
+            await db.commit()
+    return rejected
+
+
 async def find_contacts(state, client: Treg | None, limit: int) -> list[str]:
     from sellbird.models.prospect import Prospect
 
@@ -244,14 +298,21 @@ async def find_contacts(state, client: Treg | None, limit: int) -> list[str]:
             "SELECT c.id, c.name, c.domain, COALESCE(c.notes, ''), COALESCE(c.industry, ''), "
             "COALESCE(c.company_size, '') FROM companies c "
             "WHERE COALESCE(c.domain, '') <> '' "
-            "AND NOT EXISTS (SELECT 1 FROM prospects p WHERE p.company_id = c.id) "
-            "ORDER BY (COALESCE(c.notes, '') LIKE 'GetLeads (%' OR c.notes LIKE 'treg farm (%') DESC, "
+            # nobody there yet, or only general inboxes nobody has emailed
+            "AND NOT EXISTS (SELECT 1 FROM prospects p WHERE p.company_id = c.id AND NOT ("
+            "p.source = 'company_inbox' AND p.status IN ('new', 'queued') AND NOT EXISTS ("
+            "SELECT 1 FROM outbox o WHERE o.prospect_id = p.id "
+            "AND o.status NOT IN ('pending_review', 'rejected')))) "
+            "ORDER BY EXISTS (SELECT 1 FROM prospects p WHERE p.company_id = c.id) DESC, "
+            "(COALESCE(c.notes, '') LIKE 'GetLeads (%' OR c.notes LIKE 'treg farm (%') DESC, "
             "(c.notes LIKE '%priority A%') DESC, c.created_at DESC") as cur:
             rows = [r for r in await cur.fetchall() if tried.get(r[0], 0) < cutoff]
     if client is None:
+        inbox = await _inbox_companies(state, [r[0] for r in rows])
         first = sum(1 for r in rows if r[3].startswith(("GetLeads (", "treg farm (")))
-        return [f" contacts: {len(rows)} companies without a person "
-                f"({first} from GetLeads or the farm first)"]
+        return [f" contacts: {len(rows)} companies without a named person: "
+                f"{len(inbox)} with only a general inbox (first), then {first} from GetLeads "
+                f"or the farm"]
     lines, added = [], 0
     for company_id, name, domain, notes, industry, size in rows[:limit]:
         domain = domain.lower().removeprefix("www.")
@@ -262,6 +323,8 @@ async def find_contacts(state, client: Treg | None, limit: int) -> list[str]:
         if not person or not person["first_name"]:
             continue
         email = person["email"].strip().lower()
+        if email.split("@")[0] in ROLE_ADDRESSES:  # info@ under a name is no upgrade
+            continue
         if await state.get_prospect_by_email(email) is not None or \
                 await state.suppressed_among([email]):
             continue
@@ -283,8 +346,11 @@ async def find_contacts(state, client: Treg | None, limit: int) -> list[str]:
                                  (f"Lead with {service}" if service else "", notes, prospect_id))
                 await db.commit()
         added += 1
+        retired = await retire_inboxes(state, company_id, f"{person['first_name']} "
+                                       f"{person['last_name']}".strip())
         lines.append(f"   + {name}: {person['first_name']} {person['last_name']}, "
-                     f"{person['title'] or 'no title'} ({person['via']})")
+                     f"{person['title'] or 'no title'} ({person['via']})"
+                     + (f"; general-inbox draft(s) rejected: {retired}" if retired else ""))
     if added:
         await state.log_action("people_imported", "rig5ive_treg", {"added": added})
     return [f" contacts: {min(limit, len(rows))} companies tried, {added} people added", *lines]
