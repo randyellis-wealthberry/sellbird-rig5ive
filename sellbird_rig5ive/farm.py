@@ -159,6 +159,8 @@ def _pairs(start: int, n: int) -> list[tuple[str, str]]:
 async def farm(*, apply: bool, searches: int = SEARCHES_PER_RUN) -> list[str]:
     from sellbird.models.company import Company
     from sellbird.state import StateManager
+    from sellbird_rig5ive.enrich import place_town
+    from sellbird_rig5ive.tidy import known_by_name
 
     state = StateManager()
     await state.init_db()
@@ -182,7 +184,9 @@ async def farm(*, apply: bool, searches: int = SEARCHES_PER_RUN) -> list[str]:
                 ext = f"maps:{place.get('cid') or place.get('place_id')}"
                 dom = site_domain(place.get("website") or "")
                 if (dom and await state.get_company_by_domain(dom)) or \
-                        await state.get_company_by_external_id(ext):
+                        await state.get_company_by_external_id(ext) or \
+                        await known_by_name(state, place.get("name") or "",
+                                            place_town(place.get("address") or "")):
                     skipped += 1
                     continue
                 lead = await qualify(client, place, kind)
